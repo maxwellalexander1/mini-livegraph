@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mini-livegraph demo</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0f1216;
+    --panel: #171c22;
+    --border: #2a323c;
+    --text: #e6edf3;
+    --muted: #8b98a5;
+    --accent: #4aa3ff;
+    --green: #3fb950;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif;
+  }
+  header {
+    padding: 16px 20px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    align-items: center;
+    justify-content: space-between;
+  }
+  h1 { margin: 0; font-size: 18px; letter-spacing: .2px; }
+  h1 span { color: var(--accent); }
+  .controls { display: flex; gap: 8px; flex-wrap: wrap; }
+  button {
+    background: var(--panel);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 7px 12px;
+    font: inherit;
+    cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); }
+  button:active { transform: translateY(1px); }
+  button.burst { border-color: var(--accent); color: var(--accent); }
+  .stats { display: flex; gap: 18px; flex-wrap: wrap; color: var(--muted); font-size: 13px; }
+  .stats b { color: var(--text); font-variant-numeric: tabular-nums; }
+  main {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+    padding: 14px;
+    max-width: 1400px;
+    margin: 0 auto;
+  }
+  @media (max-width: 760px) { main { grid-template-columns: 1fr; } }
+  .pane {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    min-height: 60vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .pane h2 {
+    margin: 0;
+    padding: 10px 14px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--muted);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    justify-content: space-between;
+  }
+  .pane h2 em { font-style: normal; color: var(--accent); }
+  .feed { padding: 10px; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; max-height: 72vh; }
+  .comment {
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent);
+    border-radius: 6px;
+    padding: 8px 10px;
+    background: #12171d;
+  }
+  .comment.resolved { border-left-color: var(--green); opacity: .78; }
+  .comment .meta { color: var(--muted); font-size: 12px; margin-bottom: 3px; }
+  .comment.resolved .meta::after { content: " ✓"; color: var(--green); }
+  .empty { color: var(--muted); padding: 18px; text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>mini-<span>livegraph</span></h1>
+  <div class="controls">
+    <button data-action="insert">INSERT comment</button>
+    <button data-action="update">UPDATE latest</button>
+    <button data-action="delete">DELETE latest</button>
+    <button data-action="burst" class="burst">50-write burst</button>
+  </div>
+  <div class="stats">
+    <span>diffs received: <b id="diffCount">0</b></span>
+    <span>last update latency: <b id="latency">–</b> ms</span>
+    <span>status: <b id="status">connecting…</b></span>
+  </div>
+</header>
+<main>
+  <section class="pane">
+    <h2><span>Feed A</span><em>comments_by_file(1) · <span id="count-A">0</span> rows</em></h2>
+    <div class="feed" id="feed-A"></div>
+  </section>
+  <section class="pane">
+    <h2><span>Feed B</span><em>comments_by_file(1) · <span id="count-B">0</span> rows</em></h2>
+    <div class="feed" id="feed-B"></div>
+  </section>
+</main>
+<script>
+  const SUB_ID = 's1';
+  const diffCountEl = document.getElementById('diffCount');
+  const latencyEl = document.getElementById('latency');
+  const statusEl = document.getElementById('status');
+
+  let diffsReceived = 0;
+  let lastActionAt = null;
+
+  const feeds = {
+    A: { el: document.getElementById('feed-A'), countEl: document.getElementById('count-A'), rows: new Map(), ws: null },
+    B: { el: document.getElementById('feed-B'), countEl: document.getElementById('count-B'), rows: new Map(), ws: null },
+  };
+
+  function esc(s) {
+    return String(s ?? '').replace(/[&<>"']/g, ch => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[ch]));
+  }
+
+  function render(feed) {
+    const ids = [...feed.rows.keys()].sort((a, b) => a - b);
+    feed.countEl.textContent = ids.length;
+    if (ids.length === 0) {
+      feed.el.innerHTML = '<div class="empty">No comments</div>';
+      return;
+    }
+    feed.el.innerHTML = ids.map(id => {
+      const c = feed.rows.get(id);
+      return `<div class="comment${c.resolved ? ' resolved' : ''}">
+        <div class="meta">#${esc(c.id)} · ${esc(c.author)} · ${c.resolved ? 'resolved' : 'open'}</div>
+        <div>${esc(c.body)}</div>
+      </div>`;
+    }).join('');
+    feed.el.scrollTop = feed.el.scrollHeight;
+  }
+
+  function subscribe(ws) {
+    ws.send(JSON.stringify({
+      type: 'sub',
+      sub_id: SUB_ID,
+      query: 'comments_by_file',
+      params: { file_id: 1 },
+    }));
+  }
+
+  function onMessage(name, feed, ev) {
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch { return; }
+
+    if (msg.type === 'resync_required') {
+      if (name === 'A') setStatus('resyncing…');
+      subscribe(feed.ws);
+      return;
+    }
+    if (msg.sub_id !== SUB_ID) return;
+
+    if (msg.type === 'snapshot') {
+      feed.rows = new Map((msg.rows || []).map(r => [r.id, r]));
+      render(feed);
+    } else if (msg.type === 'diff') {
+      for (const row of msg.upserts || []) feed.rows.set(row.id, row);
+      for (const id of msg.deletes || []) feed.rows.delete(id);
+      render(feed);
+
+      diffsReceived++;
+      diffCountEl.textContent = diffsReceived;
+
+      if (lastActionAt !== null && performance.now() - lastActionAt < 5000) {
+        latencyEl.textContent = (performance.now() - lastActionAt).toFixed(1);
+      }
+    }
+  }
+
+  function connect(name, feed) {
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const ws = new WebSocket(`${proto}://${location.host}/ws`);
+    feed.ws = ws;
+
+    ws.onopen = () => {
+      if (name === 'A') setStatus('connected');
+      subscribe(ws);
+    };
+    ws.onmessage = ev => onMessage(name, feed, ev);
+    ws.onerror = () => ws.close();
+    ws.onclose = () => {
+      if (name === 'A') setStatus('disconnected — retrying');
+      setTimeout(() => connect(name, feed), 750);
+    };
+  }
+
+  function setStatus(text) {
+    statusEl.textContent = text;
+  }
+
+  document.querySelectorAll('button[data-action]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      lastActionAt = performance.now();
+      const action = btn.dataset.action;
+      try {
+        const res = await fetch('/api/' + action, { method: 'POST' });
+        if (!res.ok) {
+          setStatus(action + ' failed: ' + res.status);
+        }
+      } catch (err) {
+        setStatus(action + ' error');
+      }
+    });
+  });
+
+  connect('A', feeds.A);
+  connect('B', feeds.B);
+</script>
+</body>
+</html>

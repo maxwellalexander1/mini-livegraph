@@ -1,0 +1,12 @@
+# Runtime state / checkpoints
+checkpoint.lsn
+checkpoint.lsn.tmp
+
+# Binaries
+/bin/
+*.exe
+/mini-livegraph-server
+
+# Logs / temp
+*.log
+.DS_Store

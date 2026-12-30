@@ -1,0 +1,28 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: mini-livegraph-postgres
+    command:
+      - postgres
+      - -c
+      - wal_level=logical
+      - -c
+      - max_replication_slots=4
+      - -c
+      - max_wal_senders=4
+    environment:
+      POSTGRES_USER: livegraph
+      POSTGRES_PASSWORD: livegraph
+      POSTGRES_DB: livegraph
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U livegraph -d livegraph"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  pgdata:
